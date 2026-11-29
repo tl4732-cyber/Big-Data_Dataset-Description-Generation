@@ -1,6 +1,6 @@
 # LLM-Powered Dataset Description Generation
 
-Course project for Team TomCat. The question is whether an AutoDDG-style pipeline, fed by an Apache Spark profile, produces descriptions that are more faithful and easier to retrieve than the short text on the NYC Open Data portal.
+Course project for Team TomCat. The question is whether the AutoDDG SDK, fed by an Apache Spark profile, produces descriptions that are more faithful and easier to retrieve than the short text on the NYC Open Data portal.
 
 The large case is [311 Service Requests from 2020 to Present](https://data.cityofnewyork.us/d/erm2-nwe9) (`erm2-nwe9`), enriched with [ZIP Code Tabulation Areas](https://data.cityofnewyork.us/d/35j5-n34v) (`35j5-n34v`). A small catalog of other portal datasets supplies human-authored descriptions for the search benchmark.
 
@@ -42,7 +42,7 @@ The default download is a 20,000-row cap inside 1–3 June 2025. That window is 
 | --- | --- | --- |
 | 1. Ingest and profile | Page the SODA API into `data/raw/`, start Spark, audit the raw schema | `data/processed/m1_raw_audit.json` and `catalog.json` |
 | 2. Clean and join | Standardize ZIP codes and timestamps, broadcast-join ZCTA, write partitioned Parquet | cleaning report, join match rate, resolution-time pattern, `data/curated/` |
-| 3. AutoDDG | Build a Spark profile and ask the model for an SFD and a UFD | `content_profile.json`, `autoddg_descriptions.json` |
+| 3. AutoDDG | Build a Spark profile; use AutoDDG to generate a UFD and expand it into an SFD | `content_profile.json`, `autoddg_descriptions.json` |
 | 4. Evaluate and report | BM25 MRR against portal text, then an LLM judge. Write the ACM-style report | `eval_bm25.json`, `eval_judge.json`, paper |
 
 ## Report sections
@@ -64,7 +64,7 @@ From the repository root, with `JAVA_HOME` and `.env` set:
 python -c "from src.ingest import prepare_lake; print(prepare_lake())"
 ```
 
-Then run the Spark, profile, generation, and evaluation cells in `notebooks/autoddg_milestones.ipynb`. Generation and the judge need `OPENAI_API_KEY`. The human-description BM25 index does not.
+Then run the Spark, profile, generation, and evaluation cells in `notebooks/autoddg_milestones.ipynb`. Generation and the judge require the configured provider and its credentials (or a running local endpoint). AutoDDG receives the Spark profile and a CSV header derived from its columns; raw example rows are not sent. The search expansion is a second model call and generated claims should be checked against the profile. The human-description BM25 index requires no model credentials.
 
 ## Publish
 
