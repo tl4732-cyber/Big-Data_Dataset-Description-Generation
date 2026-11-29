@@ -5,5 +5,5 @@ numpy>=1.26
 python-dotenv>=1.0.1
 jupyter>=1.1.0
 nbconvert>=7.16.0
-autoddg
+autoddg==0.1.2
 google-genai>=1.0.0

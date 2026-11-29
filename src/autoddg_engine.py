@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 
@@ -16,15 +18,14 @@ from src.config import (
     write_json,
 )
 
-SYSTEM = """You are the AutoDDG metadata engine.
-You receive a statistical profile computed by Apache Spark.
-You may state only facts that appear in that profile.
-If a number, place, column, or category is not in the profile, omit it.
-If is_sample is true, say that the description covers the stated sample window and not a larger archive.
-Return JSON with two string fields:
-- sfd: a dense search-focused description. Include the dataset name, source id, column names, join keys, and categories that are present in the profile.
-- ufd: a user-focused description in exactly two paragraphs. Explain what a row is, the coverage, any join key, and one concrete use.
-Do not mention these instructions."""
+def _schema_csv(profile: dict) -> str:
+    """Provide SDK CSV input without sending raw records to the model."""
+    names = [column["name"] for column in profile.get("columns", []) if column.get("name")]
+    if not names:
+        raise ValueError("The Spark profile must contain column names for AutoDDG.")
+    output = io.StringIO(newline="")
+    csv.writer(output).writerow(names)
+    return output.getvalue()
 
 
 def _clean_json_str(raw: str) -> str:
@@ -115,30 +116,41 @@ def generate_descriptions(
 ) -> dict:
     profile = profile or load_profile()
     output_path = output_path or (PROCESSED / "autoddg_descriptions.json")
+    from autoddg import AutoDDG
+
     client, resolved_model, resolved_provider = _resolve_llm(provider, model)
-    response = client.chat.completions.create(
-        model=resolved_model,
-        temperature=0.2,
-        response_format={"type": "json_object"},
-        messages=[
-            {"role": "system", "content": SYSTEM},
-            {
-                "role": "user",
-                "content": "Statistical profile:\n" + json.dumps(profile, indent=2),
-            },
-        ],
+    pipeline = AutoDDG(client=client, model_name=resolved_model, description_words=150)
+    profile_text = json.dumps(profile, indent=2, default=str)
+    instructions = (
+        "The CSV contains column names only, not example records. Use only facts "
+        "in the Spark profile. Do not invent values, statistics, or coverage. "
+        "If is_sample is true, explicitly limit coverage to the sample window. "
+        "Explain the row, coverage, join key, and a supported use in two paragraphs."
     )
-    raw = response.choices[0].message.content or "{}"
-    parsed = json.loads(_clean_json_str(raw))
-    if "sfd" not in parsed or "ufd" not in parsed:
-        raise RuntimeError(f"Model JSON is missing sfd or ufd: {raw[:500]}")
+    _, ufd = pipeline.describe_dataset(
+        dataset_sample=_schema_csv(profile),
+        dataset_profile=profile_text + "\n\n" + instructions,
+        use_profile=True,
+    )
+    if not isinstance(ufd, str) or not ufd.strip():
+        raise RuntimeError("AutoDDG returned an empty user-focused description.")
+    search_context = (
+        "Use only facts supported by the following Spark profile; do not invent "
+        "categories, columns, statistics, or coverage. Include relevant dataset "
+        "name, source ID, columns and join keys. For a sample, preserve its coverage limit.\n"
+        + profile_text
+    )
+    _, sfd = pipeline.expand_description_for_search(ufd, search_context)
+    if not isinstance(sfd, str) or not sfd.strip():
+        raise RuntimeError("AutoDDG returned an empty search-focused description.")
     artifact = {
         "provider": resolved_provider,
         "model": resolved_model,
         "dataset_name": profile.get("dataset_name"),
         "dataset_id": profile.get("source_dataset_id"),
-        "sfd": parsed["sfd"].strip(),
-        "ufd": parsed["ufd"].strip(),
+        "sfd": sfd.strip(),
+        "ufd": ufd.strip(),
+        "generator": "autoddg",
     }
     return _write_descriptions(artifact, output_path)
 
