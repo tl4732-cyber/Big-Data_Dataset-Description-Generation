@@ -209,6 +209,16 @@ def auctus_catalog_record(metadata: dict) -> dict:
     }
 
 
+def _socrata_display_names(domain: str, socrata_id: str) -> dict[str, str]:
+    """Map SODA field names (lowercase) to the portal's display column names."""
+    payload = json_loads(_request(f"https://{domain}/api/views/{socrata_id}.json", "application/json"))
+    return {
+        column["fieldName"]: column["name"]
+        for column in payload.get("columns") or []
+        if column.get("fieldName") and column.get("name") and not column["fieldName"].startswith(":")
+    }
+
+
 def download_auctus_places() -> dict:
     """Download the Auctus CDC PLACES ZCTA table and store its catalog record."""
     hits = search_auctus(AUCTUS_KEYWORDS)
@@ -216,19 +226,40 @@ def download_auctus_places() -> dict:
     if match is None:
         raise RuntimeError(f"Auctus did not return {AUCTUS_ID} for {AUCTUS_KEYWORDS!r}")
     metadata = match["metadata"]
-    direct_url = (metadata.get("materialize") or {}).get("direct_url")
-    if not direct_url:
-        raise RuntimeError(f"{AUCTUS_ID} has no materialize.direct_url")
+    materialize = metadata.get("materialize") or {}
+    domain = materialize.get("socrata_domain")
+    socrata_id = materialize.get("socrata_id")
+    if not domain or not socrata_id:
+        raise RuntimeError(f"{AUCTUS_ID} has no materialize.socrata_domain/socrata_id")
+
+    # Auctus still lists the legacy /api/views/<id>/rows.csv link, but Socrata now
+    # returns 410 Gone for it. Page the SODA resource API instead.
+    download_url = f"https://{domain}/resource/{socrata_id}.csv"
+    names = _socrata_display_names(domain, socrata_id)
 
     RAW_AUCTUS.mkdir(parents=True, exist_ok=True)
     part = RAW_AUCTUS / "part-00001.csv"
-    request = urllib.request.Request(direct_url, headers={"User-Agent": "nyu-bigdata-autoddg/1.0"})
-    with urllib.request.urlopen(request, timeout=300) as response, part.open("wb") as handle:
+    offset = 0
+    header: list[str] | None = None
+    with part.open("w", newline="") as handle:
+        writer = csv.writer(handle)
         while True:
-            chunk = response.read(1024 * 1024)
-            if not chunk:
+            params = {"$limit": str(PAGE_SIZE), "$offset": str(offset), "$order": ":id"}
+            raw = _request(f"{download_url}?{urllib.parse.urlencode(params)}", "text/csv")
+            table = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"))))
+            if len(table) < 2:
                 break
-            handle.write(chunk)
+            page_header, body = table[0], table[1:]
+            if header is None:
+                # SODA returns lowercase field names. Restore the portal display names
+                # (ZCTA5, TotalPopulation, ...) that the profile and join use.
+                header = [names.get(name, name) for name in page_header]
+                writer.writerow(header)
+            writer.writerows(body)
+            offset += len(body)
+            if len(body) < PAGE_SIZE:
+                break
+    direct_url = download_url
 
     with part.open(newline="", encoding="utf-8-sig") as handle:
         header = next(csv.reader(handle))
