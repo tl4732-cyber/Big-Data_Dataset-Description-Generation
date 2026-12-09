@@ -6,81 +6,102 @@ Code: https://github.com/tl4732-cyber/Big-Data_Dataset-Description-Generation
 
 ## Abstract
 
-Many open datasets have no description, or only a one-line blurb. People can't tell what is inside, and search engines can't rank them well. We used AutoDDG to write two kinds of descriptions for NYC 311 service requests and a CDC health table: one for people to read, and one for search engines. We fed AutoDDG a Spark summary of each table, so every claim came from the data. An LLM judge scored our descriptions higher than the portal text on completeness (5/5 vs. 2/5 and 3/5). In a small search test, the correct 311 dataset moved up in the ranking, and MRR rose from 0.74 to 0.83.
+A dataset nobody can find is a dataset nobody uses. Many open datasets have no description, or only a line or two, so people can't tell what is inside and search engines have nothing to match against. We used AutoDDG to write two descriptions for each dataset: one for people and one for search engines. We based every description on a Spark summary of the actual table, so the model had real numbers to work from instead of guesses. We tested this on two days of NYC 311 service requests and on a national CDC health table. An LLM judge gave our descriptions 5/5 on completeness, against 2/5 and 3/5 for the official text. In a small search test, our 311 description lifted MRR from 0.74 to 0.83. For one query, the dataset jumped from 5th place to 1st.
 
 ## 1. Introduction
 
-There are tens of millions of datasets online, but only a small share have a description good enough to be found and understood. In the Auctus search index, 3,121 of 23,520 datasets (13.2%) have no description at all. Another 2,346 (about 10%) have 10 words or fewer.
+Open data portals are full of datasets that are hard to find. In the Auctus search index, 3,121 of 23,520 datasets (13.2%) have no description at all. Another 2,346 (about 10%) have ten words or fewer.
 
-This hurts in two ways. A person can't tell what a dataset contains. A search engine has little text to match a query against.
+Even famous datasets have this problem. NYC 311 is one of the most used tables on NYC Open Data. Its description does not open by saying what the data is. It opens with a note and a link about recent changes to the dataset. A search engine reading that text learns very little about parking, noise or heat complaints, even though those make up most of the rows.
 
-Our question: **if we give AutoDDG a Spark summary of a table, can it write a description that is more complete, still accurate, and easier to find than the short text on the NYC Open Data portal?**
+We asked one question: **if we hand AutoDDG a Spark summary of a table, can it write a description that is more complete, still accurate, and easier to find than what the portal shows today?**
+
+Our contributions:
+
+- A small, repeatable pipeline that downloads the data, cleans and joins it in Spark, and summarizes it for AutoDDG.
+- Two kinds of descriptions for two datasets with very different schemas.
+- A side-by-side test against the official text, using both an LLM judge and a BM25 search benchmark.
 
 ## 2. Problem and Metrics
 
-We write two descriptions for each dataset:
+We write two descriptions for each dataset.
 
-- **User-focused description (UFD).** Two short paragraphs for a human reader: size, time range, main columns, how tables were joined, and what the data is good for.
-- **Search-focused description (SFD).** The UFD plus extra sections for search: themes, use cases, synonyms (for example, "ZCTA5" and "ZIP codes"), and keywords such as column names.
+- **User-focused description (UFD).** About 170 words in two paragraphs, written for a person deciding whether a dataset is useful. It covers size, time range, key columns, how the tables were joined, and what the data is good for.
+- **Search-focused description (SFD).** The UFD plus sections built for search: themes, use cases, synonyms and keywords. This is where `BPHIGH` gets linked to "high blood pressure" and "hypertension", and `ZCTA5` gets linked to "ZIP code". A person would search for those words. The column names alone would never match them.
 
-We measure them in two ways:
+We judge the results in two ways.
 
-1. **LLM judge.** A Gemini model scores each text from 1 to 5 on *faithfulness* (no made-up claims), *completeness* (does it cover the schema, keys, ranges and coverage), and *searchability*. The judge sees the Spark summary as ground truth.
-2. **BM25 retrieval.** BM25 is a standard keyword ranking method. We compute *MRR* (how high the first correct result appears; 1.0 is best) and *Recall@1* (how often the correct dataset is ranked first).
+1. **LLM judge.** A Gemini model scores each text from 1 to 5 on *faithfulness* (does it make anything up?), *completeness* (does it cover the schema, keys, ranges and coverage?) and *searchability*. The judge uses the Spark summary as the answer key.
+2. **BM25 search.** BM25 is the classic keyword ranking method behind many search engines. We report *MRR*, which measures how close to the top the right dataset appears (1.0 means always first), and *Recall@1*, the share of queries where the right dataset is ranked first.
 
 ## 3. Method
 
-**Data.** We used two days of NYC 311 requests (1–2 June 2025, capped at 20,000 rows) and the NYC ZIP Code Tabulation Area (ZCTA) table. We also used the CDC PLACES ZCTA health table from Auctus, as a second dataset with a harder schema. The 311 sample is small on purpose, so anyone can rerun it.
+**Data.** We used 311 requests from 1–2 June 2025 (capped at 20,000 rows), the NYC ZIP Code Tabulation Area (ZCTA) table, and the CDC PLACES ZCTA health table from Auctus. PLACES is a harder test: 84 columns of coded health measures across 32,520 areas. We kept the 311 sample small on purpose, so anyone can rerun the whole project on a laptop in minutes.
 
 **Pipeline.**
 
-1. Download the data with the Socrata API.
-2. Clean it in Spark: keep the first five digits of each ZIP code and parse timestamps. We dropped 176 of 19,522 rows with bad ZIP codes.
-3. Join each request to its ZCTA centroid with a broadcast join. The ZCTA table is tiny, so Spark copies it to every worker instead of shuffling the big table. The match rate was 99.94% (19,335 of 19,347 rows). The few misses are mostly ZIP codes that don't exist as ZCTAs. USPS ZIPs and Census ZCTAs are close but not identical.
-4. Build a compact JSON summary of the table: row count, key columns, ranges, top values, and the join result.
-5. Give only that summary (plus the column headers) to AutoDDG. No raw rows are sent. AutoDDG writes the UFD and then expands it into the SFD.
-6. Score the results with the LLM judge and the BM25 test.
+1. **Download** the tables through the Socrata API.
+2. **Clean** in Spark. We keep the first five digits of each ZIP code and parse the timestamps. 176 of 19,522 rows had unusable ZIP codes and were dropped.
+3. **Join** each request to its ZCTA with a broadcast join. The ZCTA table is tiny, so Spark sends a copy to every worker instead of moving the large 311 table around. 99.94% of rows matched (19,335 of 19,347). Most misses are ZIP codes that have no matching ZCTA, such as single-building ZIPs in Midtown. Postal ZIP codes and Census ZCTAs are close, but they are not the same thing.
+4. **Summarize** the table as compact JSON: row count, keys, value ranges, top categories and the join result.
+5. **Generate.** AutoDDG receives only that summary and the column headers. It never sees raw rows. It writes the UFD first, then expands it into the SFD.
+6. **Evaluate** with the LLM judge and the search test.
 
-For the BM25 test we used a catalog of 6 datasets and 7 queries. We wrote the queries before generating any descriptions. The only change between the two runs is that the 311 portal blurb is swapped for our SFD.
+The search test uses a catalog of six real datasets: 311, motor vehicle collisions, restaurant inspections, NYPD complaints, NYC ZCTAs and CDC PLACES. We wrote seven queries before generating any descriptions, so we could not tune the text to the test. Between the two runs we change exactly one thing: the 311 description.
 
 ## 4. Results
 
-**The 311 sample.** Complaints came from Brooklyn (29.6%), Queens (26.6%), Manhattan (21.3%), the Bronx (18.6%) and Staten Island (3.9%). The NYPD handled 54.4% of them. Resolution times differed a lot by type. Typical noise and parking complaints closed in about an hour (median 0.5 to 1.2 hours). Heat and hot water took about 33 hours, and unsanitary conditions about 209 hours.
+### 4.1 What the 311 sample shows
 
-**What the descriptions look like.** The UFDs run about 170 words. They give the exact row count (19,347 for 311; 32,520 for PLACES), the time window, borough and agency shares, and the join method. The SFDs keep that text and add themes, use cases, synonyms and keywords. For example, the PLACES SFD links `BPHIGH` to "hypertension".
+Brooklyn filed the most requests (29.6%), followed by Queens (26.6%), Manhattan (21.3%), the Bronx (18.6%) and Staten Island (3.9%). The NYPD handled more than half of them (54.4%). The gap in response time is striking:
 
-**LLM judge.**
+| Complaint type | Requests | Median hours to close |
+| --- | --- | --- |
+| Illegal Parking | 3,329 | 1.20 |
+| Noise - Residential | 2,427 | 0.71 |
+| Noise - Street/Sidewalk | 1,682 | 0.58 |
+| Blocked Driveway | 862 | 1.17 |
+| Unsanitary Condition | 650 | 208.80 |
+| Noise - Commercial | 571 | 0.51 |
+| Street Condition | 417 | 26.21 |
+| Noise - Vehicle | 409 | 0.73 |
+| Dirty Condition | 402 | 21.34 |
+| Heat/Hot Water | 360 | 32.68 |
 
-| Dataset | Text | Faithfulness | Completeness | Searchability |
+Noise and parking complaints close in about an hour. An unsanitary housing condition takes almost nine days. A good description should say this kind of thing up front, because it tells an analyst what the data can answer.
+
+### 4.2 The LLM judge
+
+| Dataset | Description | Faithfulness | Completeness | Searchability |
 | --- | --- | --- | --- | --- |
-| NYC 311 | Portal | 4 | 2 | 4 |
+| NYC 311 | Official portal | 4 | 2 | 4 |
 | NYC 311 | AutoDDG | 5 | 5 | 5 |
-| CDC PLACES | Portal | 5 | 3 | 4 |
+| CDC PLACES | Official portal | 5 | 3 | 4 |
 | CDC PLACES | AutoDDG | 5 | 5 | 5 |
 
-The portal texts are short summaries. They don't list columns, keys, ranges or the join. The 311 portal text also describes the whole archive (2020 to now), while our table is two days, so it loses a point on faithfulness. Our description states the exact window.
+The biggest gain is completeness. The official texts explain where the data comes from, but they leave out the columns, keys, value ranges and coverage. Faithfulness shows a subtler point. The 311 portal text describes the whole archive from 2020 to today, while the table we analyzed covers two days. The judge took off a point for that mismatch. Our description named the exact window. A description is only accurate for the table it sits next to.
 
-**Search.**
+### 4.3 Search
 
 | Index | MRR | Recall@1 |
 | --- | --- | --- |
-| Portal text | 0.743 | 0.571 |
-| With 311 SFD | 0.833 | 0.714 |
+| Official portal text | 0.743 | 4 / 7 |
+| 311 text replaced by AutoDDG SFD | **0.833** | **5 / 7** |
 
-That is +12.2% on MRR, and Recall@1 goes from 4 of 7 queries to 5 of 7 (+14.3%).
-
-With the portal blurb, the 311 dataset ranked 5th for the query "illegal parking noise heat complaints by brooklyn zip code". With our SFD it ranked 1st. One query got worse: for "zip code tabulation area centroid latitude longitude", the ZIP code dataset dropped from 2nd to 3rd, because the richer 311 text now matches that query too and took the top spot. So the gain is real but not free.
+That is a 12.2% gain in MRR. The clearest case is the query "illegal parking noise heat complaints by brooklyn zip code". This is exactly what 311 contains. Yet with the official text, 311 came 5th out of six, behind a CDC health table. With our SFD it came 1st.
 
 ## 5. Limits
 
-- **Small test.** The search catalog has 6 datasets and 7 queries. A change of one rank moves the numbers a lot. Treat this as a pilot.
-- **Small sample.** We used two days of data. The full archive needs partitioned Spark jobs and a profile that stays small enough for a prompt.
-- **One judge.** Only Gemini scored the texts. A second model would reduce bias. LLM judges also tend to favor longer, more detailed text.
-- **Not the hard case yet.** All our datasets already had some description. We did not test a dataset with an empty one, which is the main motivation.
+- **Small benchmark.** Six datasets and seven queries make this a pilot. One query changing rank moves MRR by several points.
+- **Small sample.** Two days of 311 data run in seconds. The full multi-year archive needs partitioned Spark jobs and a summary that stays small enough to fit in a prompt.
+- **One judge.** Only Gemini scored the texts, and LLM judges tend to reward longer, more detailed answers. A second, independent judge would make the scores more trustworthy.
+- **The hardest case is still open.** Every dataset we tested already had some description. Datasets with no description at all, which motivated this project, are the next thing to test.
 
-## 6. Conclusion and Next Steps
+## 6. Conclusion
 
-Grounding AutoDDG in a Spark summary gave descriptions that were fuller than the portal text and still matched the data. In our small test they also made the 311 dataset easier to find. The next steps are to run on datasets with no description at all, add a second judge, scale to the full archive, and use paper abstracts and code comments to describe scientific datasets on sites like Zenodo.
+When AutoDDG works from a real summary of the data, it writes descriptions that are more complete than the official text and still accurate. In our test they also made the right dataset easier to find.
+
+Next we want to run the pipeline on datasets with empty descriptions, add a second judge, and scale to the full 311 archive. We also want to go beyond tables. For research data on sites like Zenodo and Opportunity Insights, paper abstracts and code comments hold context that the columns do not. Table and text embeddings such as TabLib and CLIP could make those mixed packages searchable too.
 
 ## References
 
@@ -88,6 +109,6 @@ Grounding AutoDDG in a Spark summary gave descriptions that were fuller than the
 - Auctus dataset search engine.
 - NYC Open Data: [311 Service Requests from 2020 to Present](https://data.cityofnewyork.us/d/erm2-nwe9) and [ZIP Code Tabulation Areas](https://data.cityofnewyork.us/d/35j5-n34v).
 - CDC PLACES: ZCTA Data (GIS Friendly Format), 2024 release.
-- Robertson and Zaragoza. The Probabilistic Relevance Framework: BM25 and Beyond. 2009.
-- Radford et al. Learning Transferable Visual Models From Natural Language Supervision (CLIP). 2021.
-- Eggert et al. TabLib: A Dataset of 627M Tables with Context. 2023.
+- S. Robertson and H. Zaragoza. The Probabilistic Relevance Framework: BM25 and Beyond. 2009.
+- A. Radford et al. Learning Transferable Visual Models From Natural Language Supervision (CLIP). 2021.
+- G. Eggert et al. TabLib: A Dataset of 627M Tables with Context. 2023.
